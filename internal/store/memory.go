@@ -2,40 +2,12 @@ package store
 
 import (
 	"context"
-	"errors"
 	"strconv"
 	"sync"
 	"time"
+
 )
 
-// request DTO
-type PasteRequest struct {
-	Content  string `json:"content" binding:"required,max=100000"`
-	TTL      int    `json:"ttl" binding:"required"`
-	MaxViews int    `json:"maxViews" binding:"omitempty,min=1,max=100"`
-	Password string `json:"password" binding:"omitempty"`
-}
-
-// paste entity
-type Paste struct {
-	Id             int
-	Content        string
-	TTL            int
-	ExpiresAt      time.Time
-	MaxViews       int
-	RemainingViews int
-	Password       string
-}
-
-// resonse DTO
-type PasteResponse struct {
-	Id             int       `json:"id"`
-	Content        string    `json:"content"`
-	TTL            int       `json:"ttl"`
-	ExpiresAt      time.Time `json:"expiresAt"`
-	MaxViews       int       `json:"maxViews"`
-	RemainingViews int       `json:"remainingViews"`
-}
 
 type Store struct {
 	mu   sync.RWMutex
@@ -54,11 +26,7 @@ func (s *Store) Add(req PasteRequest) PasteResponse {
 	s.mu.Lock()         // acquire lock
 	defer s.mu.Unlock() // unlock
 
-	if req.MaxViews == 0 {
-		req.MaxViews = -67
-	}
-
-	paste := req.ToEntity(s.id)
+	paste := req.ToEntity("")
 
 	s.data[strconv.Itoa(s.id)] = paste
 
@@ -75,22 +43,24 @@ func (s *Store) Get(id string) (PasteResponse, error) {
 	paste := s.data[id]
 
 	if paste == nil {
-		return PasteResponse{}, errors.New("paste not found")
+		return PasteResponse{}, PasteNotFound
 	}
 
 	now := time.Now()
 	if now.After(paste.ExpiresAt) {
 		delete(s.data, id)
-		return PasteResponse{}, errors.New("paste has expired")
+		return PasteResponse{}, PasteExpired
 	}
 
-	if paste.MaxViews != -67 {
+	if paste.Password != "" {
+		return paste.ToSecured(), nil
+	}
+
+	if paste.MaxViews > 0 {
+		paste.RemainingViews--
 		if paste.RemainingViews == 0 {
 			delete(s.data, id)
-			return PasteResponse{}, errors.New("maximum view limit reached")
 		}
-
-		paste.RemainingViews--
 	}
 
 	return paste.ToResponse(), nil
@@ -104,37 +74,12 @@ func (s *Store) Delete(id string) (bool, error) {
 	paste := s.data[id]
 
 	if paste == nil {
-		return false, errors.New("paste not found! Nothing to delete")
+		return false, PasteNotFound
 	}
 
 	delete(s.data, id)
 
 	return true, nil
-}
-
-// ToEntity converts an incoming PasteRequest DTO into a Paste entity.
-func (r PasteRequest) ToEntity(id int) *Paste {
-	return &Paste{
-		Id:             id,
-		Content:        r.Content,
-		TTL:            r.TTL,
-		ExpiresAt:      time.Now().Add(time.Duration(r.TTL) * time.Second),
-		MaxViews:       r.MaxViews,
-		RemainingViews: r.MaxViews,
-		Password:       r.Password,
-	}
-}
-
-// ToResponse converts a Paste entity into a safe PasteResponse DTO (omitting Password).
-func (p *Paste) ToResponse() PasteResponse {
-	return PasteResponse{
-		Id:             p.Id,
-		Content:        p.Content,
-		TTL:            p.TTL,
-		ExpiresAt:      p.ExpiresAt,
-		MaxViews:       p.MaxViews,
-		RemainingViews: p.RemainingViews,
-	}
 }
 
 func (s *Store) StartCleanup(ctx context.Context, interval time.Duration) {
