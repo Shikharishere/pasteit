@@ -35,6 +35,18 @@ func ErrorHandler() gin.HandlerFunc {
 			c.JSON(http.StatusUnauthorized, gin.H{
 				"error": store.Unauthorized.Error(),
 			})
+		case errors.Is(err, store.EmailTaken):
+			c.JSON(http.StatusConflict, gin.H{
+				"error": store.EmailTaken.Error(),
+			})
+		case errors.Is(err, store.InvalidCredentials):
+			c.JSON(http.StatusUnauthorized, gin.H{
+				"error": store.InvalidCredentials.Error(),
+			})
+		case errors.Is(err, store.InvalidToken):
+			c.JSON(http.StatusUnauthorized, gin.H{
+				"error": store.InvalidToken.Error(),
+			})
 		default:
 			c.JSON(http.StatusInternalServerError, gin.H{
 				"error": "Internal server error",
