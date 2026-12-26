@@ -1,8 +1,12 @@
 package handler
 
 import (
+	"encoding/json/v2"
 	"errors"
+	"log"
 	"net/http"
+	"strconv"
+	"time"
 
 	"pasteit/internal/store"
 
@@ -11,11 +15,12 @@ import (
 )
 
 type PasteHandler struct {
+	redis *store.RedisStore
 	store store.PasteStore
 }
 
-func NewPasteHandler(s store.PasteStore) *PasteHandler {
-	return &PasteHandler{store: s}
+func NewPasteHandler(r *store.RedisStore, s store.PasteStore) *PasteHandler {
+	return &PasteHandler{redis : r, store: s}
 }
 
 func PingHandler(c *gin.Context) {
@@ -44,6 +49,19 @@ func (h *PasteHandler) AddPasteHandler(c *gin.Context) {
 		return
 	}
 
+	if paste.MaxViews == 0 {
+		jsonBytes, err := json.Marshal(paste)
+
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		// add paste to cache with a ttl of 10 minutes
+		if err := h.redis.Cache(c.Request.Context(), "paste:" + paste.Id, string(jsonBytes), 10*time.Minute); err != nil {
+			log.Fatal(err)
+		}
+	}
+
 	c.JSON(http.StatusCreated, gin.H{
 		"message": "Paste added",
 		"paste":   paste,
@@ -53,10 +71,35 @@ func (h *PasteHandler) AddPasteHandler(c *gin.Context) {
 func (h *PasteHandler) GetPasteHandler(c *gin.Context) {
 	id := c.Param("id")
 
+	// check in cache
+	val, err := h.redis.Fetch(c.Request.Context(), "paste:" + id)
+
+	var cachedPaste store.PasteResponse;
+
+	err = json.Unmarshal([]byte(val), &cachedPaste)
+
+	if err == nil {
+		c.JSON(http.StatusOK, gin.H{"paste": cachedPaste})
+		return;
+	}
+
 	paste, err := h.store.Get(c.Request.Context(), id)
 	if err != nil {
 		c.Error(err)
 		return
+	}
+
+	if paste.MaxViews == 0 {
+		jsonBytes, err := json.Marshal(paste)
+
+		if err != nil {
+			log.Fatal(err)
+		}
+
+		// add paste to cache with a ttl of 10 minutes
+		if err := h.redis.Cache(c.Request.Context(), "paste:" + id, string(jsonBytes), 10*time.Minute); err != nil {
+			log.Fatal(err)
+		}
 	}
 
 	c.JSON(http.StatusOK, gin.H{"paste": paste})
@@ -64,6 +107,28 @@ func (h *PasteHandler) GetPasteHandler(c *gin.Context) {
 
 func (h *PasteHandler) UnlockPasteHandler(c *gin.Context) {
 	id := c.Param("id")
+
+	// rate limiting
+	key := "rl:unlock:" + c.ClientIP() + ":" + id
+
+	val, err := h.redis.Fetch(c.Request.Context(), key)
+
+	if err == nil {
+		if count, err := strconv.Atoi(val); err == nil {
+			if count >= 5 {
+				c.JSON(http.StatusTooManyRequests, nil)
+				return;
+			} else {
+				h.redis.Client.Incr(c.Request.Context(), key)
+			}
+		}
+	} else {
+		err = h.redis.Client.Set(c.Request.Context(), key, 1, time.Minute).Err();
+
+		if err != nil {
+			log.Printf("Couldn't set key-val for rate-limiting (redis): %v", err)
+		}
+	}
 
 	var body struct {
 		Password string `json:"password" binding:"required"`
@@ -89,6 +154,12 @@ func (h *PasteHandler) DeletePasteHandler(c *gin.Context) {
 	if err != nil {
 		c.Error(err)
 		return
+	}
+
+	err = h.redis.Invalidate(c.Request.Context(), "paste:" + id)
+
+	if err != nil {
+		log.Printf("%v", err)
 	}
 
 	c.Status(http.StatusNoContent)

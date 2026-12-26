@@ -1,10 +1,12 @@
 package handler
 
 import (
+	"encoding/json/v2"
 	"log"
 	"net/http"
 	"pasteit/internal/auth"
 	"pasteit/internal/store"
+	"strconv"
 	"strings"
 	"time"
 
@@ -16,12 +18,14 @@ import (
 const refreshCookieName = "refresh_token"
 
 type AuthHandler struct {
+	redis *store.RedisStore
 	store *store.AuthStore
 	secret string
 }
 
-func NewAuthHandler(s *store.AuthStore, secret string) *AuthHandler {
+func NewAuthHandler(r *store.RedisStore, s *store.AuthStore, secret string) *AuthHandler {
 	return &AuthHandler{
+		redis: r,
 		store: s,
 		secret: secret,
 	}
@@ -61,6 +65,28 @@ func (h *AuthHandler) Register(c *gin.Context) {
 }
 
 func (h *AuthHandler) Login(c *gin.Context) {
+	// rate limiting
+	key := "rl:login:" + c.ClientIP()
+
+	val, err := h.redis.Fetch(c.Request.Context(), key)
+
+	if err == nil {
+		if count, err := strconv.Atoi(val); err == nil {
+			if count >= 5 {
+				c.JSON(http.StatusTooManyRequests, nil)
+				return;
+			} else {
+				h.redis.Client.Incr(c.Request.Context(), key)
+			}
+		}
+	} else {
+		err = h.redis.Client.Set(c.Request.Context(), key, 1, time.Minute).Err();
+
+		if err != nil {
+			log.Printf("Couldn't set key-val for rate-limiting (redis): %v", err)
+		}
+	}
+
 	var req authRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.Error(store.InvalidPayload)
@@ -84,6 +110,7 @@ func (h *AuthHandler) Login(c *gin.Context) {
 		c.Error(err)
 		return
 	}
+
 
 	c.JSON(http.StatusOK, gin.H{"accessToken": accessToken, "user": user})
 }
@@ -123,12 +150,36 @@ func (h *AuthHandler) Logout(c *gin.Context) {
 
 func (h *AuthHandler) Me(c *gin.Context) {
 	userID := c.GetString("userId")
-	log.Println("userId: " + userID)
+
+	// check in cache
+	val, err := h.redis.Fetch(c.Request.Context(), "user:" + userID)
+
+	var cachedUser store.User;
+
+	err = json.Unmarshal([]byte(val), &cachedUser)
+
+	if err == nil {
+		c.JSON(http.StatusOK, gin.H{"user": cachedUser})
+		return;
+	}
+
 	user, err := h.store.FindUserByID(c.Request.Context(), userID)
 	if err != nil {
 		c.Error(err)
 		return
 	}
+
+	jsonBytes, err := json.Marshal(user)
+
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	// add to cache with a ttl of 10 minutes
+	if err := h.redis.Cache(c.Request.Context(), "user:" + userID, string(jsonBytes), 10*time.Minute); err != nil {
+		log.Fatal(err)
+	}
+	
 	c.JSON(http.StatusOK, gin.H{"user": user})
 }
 

@@ -40,13 +40,13 @@ func main() {
 	initCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
 
-	redisClient, err := store.ConnectRedis(initCtx, redisURI);
+	redisStore, err := store.ConnectRedis(initCtx, redisURI);
 
 	if err != nil {
 		log.Fatalf("failed to connect to Redis: %v", err)
 	}
 
-	log.Println("Connected to redis: " + redisClient.ClientGetName(ctx).Name())
+	log.Println("Connected to redis: " + redisStore.Client.Options().ClientName);
 
 	pasteStore, mongoClient, err := store.NewMongoStore(initCtx, mongoURI, "pasteit")
 	if err != nil {
@@ -59,7 +59,7 @@ func main() {
 		log.Fatalf("failed to initialize auth store: %v", err)
 	}
 
-	authHandler := handler.NewAuthHandler(authStore, secret)
+	authHandler := handler.NewAuthHandler(redisStore, authStore, secret)
 
 	defer func() {
 		disconnectCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -69,9 +69,10 @@ func main() {
 		}
 	}()
 
-	pasteHandler := handler.NewPasteHandler(pasteStore)
+	pasteHandler := handler.NewPasteHandler(redisStore, pasteStore)
 
 	router := gin.Default()
+	router.SetTrustedProxies(nil)
 	router.Use(middleware.ErrorHandler())
 	router.Use(cors.New(cors.Config{
 		AllowOrigins: []string{"http://localhost:5173"},
