@@ -15,11 +15,11 @@ import (
 )
 
 type PasteHandler struct {
-	redis *store.RedisStore
+	redis store.CacheStore
 	store store.PasteStore
 }
 
-func NewPasteHandler(r *store.RedisStore, s store.PasteStore) *PasteHandler {
+func NewPasteHandler(r store.CacheStore, s store.PasteStore) *PasteHandler {
 	return &PasteHandler{redis : r, store: s}
 }
 
@@ -57,7 +57,7 @@ func (h *PasteHandler) AddPasteHandler(c *gin.Context) {
 		}
 
 		// add paste to cache with a ttl of 10 minutes
-		if err := h.redis.Cache(c.Request.Context(), "paste:" + paste.Id, string(jsonBytes), 10*time.Minute); err != nil {
+		if err := h.redis.Cache(c.Request.Context(), "paste:" + paste.Id, string(jsonBytes), time.Second * time.Duration(paste.TTL)); err != nil {
 			log.Fatal(err)
 		}
 	}
@@ -97,7 +97,7 @@ func (h *PasteHandler) GetPasteHandler(c *gin.Context) {
 		}
 
 		// add paste to cache with a ttl of 10 minutes
-		if err := h.redis.Cache(c.Request.Context(), "paste:" + id, string(jsonBytes), 10*time.Minute); err != nil {
+		if err := h.redis.Cache(c.Request.Context(), "paste:" + id, string(jsonBytes), time.Second * time.Duration(paste.TTL)); err != nil {
 			log.Fatal(err)
 		}
 	}
@@ -119,11 +119,15 @@ func (h *PasteHandler) UnlockPasteHandler(c *gin.Context) {
 				c.JSON(http.StatusTooManyRequests, nil)
 				return;
 			} else {
-				h.redis.Client.Incr(c.Request.Context(), key)
+				err = h.redis.Incr(c.Request.Context(), key)
+
+				if err != nil {
+					log.Printf("Couldn't increase key's count for rate-limiting (redis): %v", err)
+				}
 			}
 		}
 	} else {
-		err = h.redis.Client.Set(c.Request.Context(), key, 1, time.Minute).Err();
+		err = h.redis.Cache(c.Request.Context(), key, "1", time.Minute);
 
 		if err != nil {
 			log.Printf("Couldn't set key-val for rate-limiting (redis): %v", err)

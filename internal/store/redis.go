@@ -7,6 +7,13 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+type CacheStore interface {
+	Fetch(ctx context.Context, key string) (string, error)
+	Cache(ctx context.Context, key, value string, ttl time.Duration) error
+	Invalidate(ctx context.Context, key string) error
+	Incr(ctx context.Context, key string) (error)
+}
+
 type RedisStore struct {
 	Client *redis.Client
 }
@@ -55,4 +62,14 @@ func (r *RedisStore) Invalidate(ctx context.Context, key string) (error) {
 	}
 
 	return nil;
+}
+
+func (r *RedisStore) Incr(ctx context.Context, key string) (error) {
+	err := r.Client.Incr(ctx, key)
+
+	if err != nil {
+		return err.Err()
+	}
+
+	return nil
 }

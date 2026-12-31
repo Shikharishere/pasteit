@@ -1,6 +1,7 @@
 package auth
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -55,6 +56,10 @@ func ValidateAccessToken(tokenStr, secret string) (string, error) {
 func GenerateRefreshToken() (raw string, hash string, err error) {
 
 	b := make([]byte, 32)
+
+	if _, err := rand.Read(b); err != nil {
+		return "", "", err
+	}
 
 	raw = base64.URLEncoding.EncodeToString(b)
 	hash = HashToken(raw)
